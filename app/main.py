@@ -1363,11 +1363,11 @@ def site_info():
     return d
 
 
-APP_VERSION = "2.1.11"
+APP_VERSION = "2.1.12"
 APP_STARTED_AT = time.time()
-APK_PAGE = "https://github.com/xyy592403989/StarryRead/releases/latest"
+APK_PAGE = "https://github.com/starryread/StarryRead/releases/latest"
 APK_DIR = BASE / "apk"
-APK_DL = ("https://github.com/xyy592403989/StarryRead/releases/download/v%s/"
+APK_DL = ("https://github.com/starryread/StarryRead/releases/download/v%s/"
           "StarryRead-%s-release.apk")
 
 
@@ -1404,12 +1404,13 @@ def notes_text():
     return ""
 
 
-REPO_URL = "https://github.com/xyy592403989/StarryRead"
+REPO_URL = "https://github.com/starryread/StarryRead"
 REPO_ISSUES = REPO_URL + "/issues"
 REPO_RELEASES = REPO_URL + "/releases"
 LICENSE_NAME = "MIT License"
 # 本地兜底更新日志（GitHub 拉不到时用）
 LOCAL_CHANGELOG = [
+    ("2.1.12", "统一 GitHub 仓库关联到新账号（starryread/StarryRead）：后台关于页、更新提示、Release 查询和安卓下载兜底链接全部指向新地址。"),
     ("2.1.4", "新增邮箱找回密码：注册/账号页可绑邮箱，忘记密码发一次性重置链接；新增用户名实时查重、注册确认密码、密码显示/隐藏；作者可在「我的账号」自行开关书库公开；后台新增 SMTP 邮件配置与测试。"),
     ("2.1.3", "修复听书返回首页即停止；新增全局听书迷你条；在线 mp3 改用原生播放器 + 前台服务，息屏后台连续播放；网络断线自动重试，连续失败才暂停。"),
     ("2.1.2", "修复从旧版本升级安装后，旧数据库缺少 content_hash 字段导致服务启动失败；初始化顺序改为先补字段再建索引。"),
@@ -1434,7 +1435,7 @@ def _fetch_releases(limit=15):
     items = []
     try:
         req = urllib.request.Request(
-            "https://api.github.com/repos/xyy592403989/StarryRead/releases?per_page=%d" % limit,
+            "https://api.github.com/repos/starryread/StarryRead/releases?per_page=%d" % limit,
             headers={"Accept": "application/vnd.github+json", "User-Agent": "novelsite/%s" % APP_VERSION},
         )
         with urllib.request.urlopen(req, timeout=6) as r:

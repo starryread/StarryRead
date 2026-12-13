@@ -253,7 +253,7 @@ async function checkServerOutdated() {
     div.className = 'panel';
     div.style.cssText = 'border-left:4px solid #fa8c16;background:#fff7e6;font-size:13px;color:#ad6800;line-height:1.8';
     div.innerHTML = '服务端当前 v' + esc(d.version) + '，GitHub 上已有 v' + esc(d.latest) + '。'
-      + '<a href="https://github.com/xyy592403989/StarryRead/releases/latest" target="_blank" rel="noopener" style="color:#d46b08;margin-left:6px">去下载新版 FPK / APK</a>';
+      + '<a href="https://github.com/starryread/StarryRead/releases/latest" target="_blank" rel="noopener" style="color:#d46b08;margin-left:6px">去下载新版 FPK / APK</a>';
     main.insertBefore(div, main.firstChild);
   } catch (e) { }
 }

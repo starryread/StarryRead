@@ -760,7 +760,7 @@ public class MainActivity extends Activity {
                             .setTitle("下载失败")
                             .setMessage("网络中断或下载超时。\n" + (kept > 0 ? "已保留 " + (kept / 1024) + " KB，重试会从断点继续。" : "可以重试，或改用浏览器打开发布页手动下载。"))
                             .setPositiveButton("重试", (d, w) -> startInAppUpdate(base, path, ver, sha))
-                            .setNegativeButton("浏览器下载", (d, w) -> openUrl("https://github.com/xyy592403989/StarryRead/releases/latest"))
+                            .setNegativeButton("浏览器下载", (d, w) -> openUrl("https://github.com/starryread/StarryRead/releases/latest"))
                             .show();
                 });
             }

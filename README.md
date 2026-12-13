@@ -1,5 +1,7 @@
 # 星空书城 StarryRead
 
+仓库地址：https://github.com/starryread/StarryRead
+
 自建的小说阅读站，跑在飞牛 fnOS 上：前台是手机端阅读站（首页 / 分类 / 搜索 / 详情 / 阅读页），后台自己传书、传封面、管书单。
 
 三套交付形态：
@@ -7,7 +9,7 @@
 | 形态 | 产物 | 怎么用 |
 |---|---|---|
 | Docker | `Dockerfile` + `docker-compose.yml` | 飞牛 Docker 项目 / 命令行 `docker compose up -d` |
-| 飞牛应用 | `dist/novelsite-2.1.3.fpk` | 应用中心「手动安装」上传，桌面出现「星空书城」 |
+| 飞牛应用 | `dist/StarryRead-2.1.12-x86.fpk` / `-arm.fpk` | 应用中心「手动安装」上传，桌面出现「星空书城」 |
 | 安卓 | `android/` 工程 → APK | GitHub Actions 自动出包，或 Android Studio 打开直接编译 |
 
 ## 一、功能
@@ -43,12 +45,12 @@ Docker 默认密码 `tomato123`，改 `docker-compose.yml` 里的 `ADMIN_PASSWOR
 ## 三、飞牛 FPK 安装
 
 ```bash
-python scripts/build_fpk.py     # 生成 dist/novelsite-2.1.3.fpk
+python scripts/build_fpk.py     # 生成 dist/StarryRead-2.1.12-x86.fpk 和 -arm.fpk
 ```
 
 本机没有官方 `fnpack` 时，脚本按 FPK 目录规范打 tar.gz 并命名 `.fpk`，用于结构自检；正式安装包建议在 Linux 上装 fnpack 后重新打包。
 
-安装：飞牛应用中心 → 手动安装 → 上传 `novelsite-2.1.3.fpk`；固定使用 8090 端口，桌面入口直接指向 8090，不再出现 ${wizard_port} 占位符。FPK 会带上同版本 APK，手机端“检查更新”直接从 NAS 下载，不再跳 GitHub。
+安装：飞牛应用中心 → 手动安装 → 上传 `StarryRead-2.1.12-x86.fpk`（ARM 机型选 `-arm.fpk`）；固定使用 8090 端口，桌面入口直接指向 8090，不再出现 ${wizard_port} 占位符。FPK 会带上同版本 APK，手机端“检查更新”直接从 NAS 下载，不再跳 GitHub。
 
 FPK 使用飞牛原生 Python 运行，安装 `python312` 依赖，不依赖 Docker。
 
