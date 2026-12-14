@@ -2,10 +2,10 @@
 # 配置变更后重启服务（cmd 目录不在 target 内，用脚本自身路径定位 main）
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # 设置页修改端口后先落盘，再由 main 按新端口重启
+[ -d "${TRIM_PKGETC}" ] || { echo "配置目录未就绪：${TRIM_PKGETC}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"; exit 1; }
 if [ -f "${TRIM_PKGETC}/settings.conf" ]; then . "${TRIM_PKGETC}/settings.conf"; fi
 PORT="8090"
-mkdir -p "${TRIM_PKGETC}"
-printf 'PORT=%s\n' "$PORT" > "${TRIM_PKGETC}/settings.conf"
+printf 'PORT=%s\n' "$PORT" > "${TRIM_PKGETC}/settings.conf" || exit 1
 # 应用设置里改端口后，桌面入口同步到新端口，避免图标仍打旧端口
 UI_CONFIG="${TRIM_APPDEST}/ui/config"
 if [ -f "$UI_CONFIG" ]; then

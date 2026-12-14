@@ -1,5 +1,6 @@
 #!/bin/bash
-# 安装前准备：按官方约定准备配置/数据目录
-set -e
-mkdir -p "${TRIM_PKGVAR}/lib" "${TRIM_PKGVAR}/data" "${TRIM_PKGETC}"
+# 安装初始化阶段只做无副作用检查。
+# TRIM_PKGVAR / TRIM_PKGETC 由应用中心在解包阶段创建（@appdata / @appconf），
+# 此处提前 mkdir 会因父目录属主/权限未就绪而报 Permission denied（错误码 10237）。
+# 目录创建与属主修正统一放到 install_callback。
 exit 0

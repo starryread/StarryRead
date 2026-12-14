@@ -1,11 +1,30 @@
 #!/bin/bash
-# 安装/升级后：解包内置纯 Python 依赖，不依赖外网与 pip；日志写入 TRIM_PKGVAR 供排查
-LOG="${TRIM_PKGVAR}/install.log"
+# 安装/升级后：此时应用中心已经完成 appdata/appconf 目录与软链挂载。
+# 目录只在这里创建/修正属主，install_init 不再提前 mkdir。
+fail() {
+  echo "$1" >&2
+  [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$1" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+  exit 1
+}
+
+VAR="${TRIM_PKGVAR:-}"
+ETC="${TRIM_PKGETC:-}"
+[ -n "$VAR" ] || fail "安装失败：TRIM_PKGVAR 未设置"
+[ -n "$ETC" ] || fail "安装失败：TRIM_PKGETC 未设置"
+for d in "$VAR" "$ETC"; do
+  [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || fail "安装失败：无法创建目录 $d（Permission denied）"
+done
+mkdir -p "${VAR}/data" "${VAR}/lib" "${VAR}/vendor" 2>/dev/null || fail "安装失败：无法创建应用数据子目录（Permission denied）"
+# 安装回调若以 root 执行，把目录还给应用用户，避免服务以 package 身份启动时无权写入
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ] && [ -n "${TRIM_GROUPNAME:-}" ]; then
+  chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "$VAR" "$ETC" 2>/dev/null || true
+fi
+
+LOG="${VAR}/install.log"
 # 把安装向导填写的端口持久化，后续启动优先用它
-if [ -f "${TRIM_PKGETC}/settings.conf" ]; then . "${TRIM_PKGETC}/settings.conf"; fi
+if [ -f "${ETC}/settings.conf" ]; then . "${ETC}/settings.conf"; fi
 PORT="8090"
-mkdir -p "${TRIM_PKGETC}"
-printf 'PORT=%s\n' "$PORT" > "${TRIM_PKGETC}/settings.conf"
+printf 'PORT=%s\n' "$PORT" > "${ETC}/settings.conf" || fail "安装失败：无法写入 ${ETC}/settings.conf"
 # 升级安装不会再弹安装向导，桌面入口里的 ${wizard_port} 可能没有被替换成实际端口。
 # 这里把已安装的 ui/config 端口改成 settings.conf 里的端口，避免图标仍指向空/旧端口。
 UI_CONFIG="${TRIM_APPDEST}/ui/config"
@@ -13,16 +32,16 @@ if [ -f "$UI_CONFIG" ]; then
   sed -i -E 's/("port"[[:space:]]*:[[:space:]]*")[^"]*(")/\1'"$PORT"'\2/' "$UI_CONFIG" 2>/dev/null || true
   echo "ui_port=${PORT} file=${UI_CONFIG}" >> "${LOG}"
 fi
-VENDOR="${TRIM_PKGVAR}/vendor"
-LIB="${TRIM_PKGVAR}/lib"
+VENDOR="${VAR}/vendor"
+LIB="${VAR}/lib"
 if [ -d /var/apps/python312/target/bin ]; then export PATH="/var/apps/python312/target/bin:$PATH"; fi
-mkdir -p "${VENDOR}" "${LIB}" "${TRIM_PKGVAR}/data"
 
 {
   echo "=== $(date '+%F %T') install deps ${TRIM_APPNAME} ${TRIM_APPVER} ==="
   echo "run_user=$(id -un) python3=$(python3 -V 2>&1)"
   rm -rf "${VENDOR}"
   mkdir -p "${VENDOR}"
+  [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ] && [ -n "${TRIM_GROUPNAME:-}" ] && chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${VENDOR}" 2>/dev/null || true
   fails=0
   for w in "${TRIM_APPDEST}"/wheels/*.whl; do
     [ -f "$w" ] || continue
@@ -55,5 +74,9 @@ if ! PYTHONPATH="${VENDOR}:${LIB}" python3 -c "import edge_tts" >/dev/null 2>&1;
   ${TIMEOUT} python3 -m pip install --target "${LIB}" --no-warn-script-location --no-cache-dir \
     -i https://pypi.tuna.tsinghua.edu.cn/simple "edge-tts>=6.1,<8" >> "${LOG}" 2>&1 \
     || echo "edge-tts 可选依赖未装上（不影响使用）" >> "${LOG}"
+fi
+
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ] && [ -n "${TRIM_GROUPNAME:-}" ]; then
+  chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "$VAR" "$ETC" 2>/dev/null || true
 fi
 exit 0
