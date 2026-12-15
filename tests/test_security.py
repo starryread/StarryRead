@@ -212,3 +212,44 @@ def test_trust_proxy_ip_whitelist_and_headers(monkeypatch):
     assert main.client_ip(req2) == "9.9.9.9"
     req3 = Request({"type": "http", "headers": [(b"x-forwarded-for", b"1.1.1.1")], "client": ("10.0.0.1", 1)})
     assert main.client_ip(req3) == "10.0.0.1"
+
+
+def test_import_scan_rejects_system_dirs_and_symlink_escape():
+    headers = _admin_headers()
+    # /tmp 不在存储卷/应用数据白名单内，必须拒绝
+    r = client.post("/api/admin/import/scan", json={"dir": "/tmp"}, headers=headers)
+    assert r.status_code == 403, r.text
+    r = client.post("/api/admin/library/config", json={"book_dir": "/tmp"}, headers=headers)
+    assert r.status_code == 403, r.text
+    r = client.post("/api/admin/library/scan", json={"dir": "/tmp"}, headers=headers)
+    assert r.status_code == 403, r.text
+
+    allowed = main.DATA_DIR / "allowed_books"
+    allowed.mkdir(parents=True, exist_ok=True)
+    (allowed / "正常书.txt").write_text("第一章 正常内容\n" * 30, encoding="utf-8")
+    outside = Path(tempfile.mkdtemp(prefix="novelsite-outside-"))
+    (outside / "secret.txt").write_text("SECRET-SHOULD-NOT-IMPORT\n" * 30, encoding="utf-8")
+    os.symlink(outside / "secret.txt", allowed / "越界链接.txt")
+    os.symlink(outside, allowed / "越界目录", target_is_directory=True)
+
+    # 指向 /tmp 的软链接目录作为根目录必须拒绝
+    link_root = main.DATA_DIR / "tmp-link"
+    try:
+        link_root.symlink_to("/tmp", target_is_directory=True)
+    except FileExistsError:
+        pass
+    r = client.post("/api/admin/import/scan", json={"dir": str(link_root)}, headers=headers)
+    assert r.status_code == 403, r.text
+
+    # 合法目录只导入内部文件，软链接文件/软链接目录不能带出 /tmp 内容
+    r = client.post("/api/admin/import/scan", json={"dir": str(allowed)}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["processed"] >= 1
+    assert not any(x.get("file") == "越界链接.txt" for x in body["items"])
+
+    # 目录选择器也不能列出系统目录
+    r = client.get("/api/admin/import/dirs", headers=headers)
+    assert r.status_code == 200, r.text
+    for item in r.json()["items"]:
+        main._authorized_dir(item["path"])

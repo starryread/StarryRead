@@ -1363,7 +1363,7 @@ def site_info():
     return d
 
 
-APP_VERSION = "2.1.12"
+APP_VERSION = "2.1.13"
 APP_STARTED_AT = time.time()
 APK_PAGE = "https://github.com/starryread/StarryRead/releases/latest"
 APK_DIR = BASE / "apk"
@@ -1410,6 +1410,7 @@ REPO_RELEASES = REPO_URL + "/releases"
 LICENSE_NAME = "MIT License"
 # 本地兜底更新日志（GitHub 拉不到时用）
 LOCAL_CHANGELOG = [
+    ("2.1.13", "修复安全审核：文件导入/扫描只能访问存储卷和授权目录，先 realpath 规范化并校验软链接目标，拒绝 /tmp 等系统目录；漫画读取也做同样的路径校验。"),
     ("2.1.12", "统一 GitHub 仓库关联到新账号（starryread/StarryRead）：后台关于页、更新提示、Release 查询和安卓下载兜底链接全部指向新地址。"),
     ("2.1.4", "新增邮箱找回密码：注册/账号页可绑邮箱，忘记密码发一次性重置链接；新增用户名实时查重、注册确认密码、密码显示/隐藏；作者可在「我的账号」自行开关书库公开；后台新增 SMTP 邮件配置与测试。"),
     ("2.1.3", "修复听书返回首页即停止；新增全局听书迷你条；在线 mp3 改用原生播放器 + 前台服务，息屏后台连续播放；网络断线自动重试，连续失败才暂停。"),
@@ -2334,8 +2335,8 @@ def _comic_source(book_id: int):
             raise HTTPException(404, "漫画不存在")
         row = c.execute("SELECT path FROM library_files WHERE book_id=? AND status='ok' ORDER BY updated_at DESC LIMIT 1", (book_id,)).fetchone()
         path = (row["path"] if row else (b["file_path"] or ""))
-    if not path or Path(path).suffix.lower() != ".pdf" or not Path(path).is_file():
-        raise HTTPException(404, "漫画文件不存在")
+    if not path or Path(path).suffix.lower() != ".pdf" or not _authorized_file(path):
+        raise HTTPException(404, "漫画文件不存在或不在授权目录内")
     return dict(b), Path(path)
 
 
@@ -2778,6 +2779,7 @@ def admin_library_config(body: LibraryConfigIn, x_admin_token: str = Header(defa
     book = (body.book_dir or body.dir or "").strip()
     if not book:
         raise HTTPException(400, "书城目录不能为空")
+    book = _authorized_dir(book)
     with db() as c:
         c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('library_book_dir',?)", (book,))
         c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('library_dir',?)", (book,))
@@ -2797,9 +2799,7 @@ def admin_library_scan(body: LibraryScanIn, x_admin_token: str = Header(default=
     old = LIBRARY_JOBS.get(LIBRARY_ACTIVE_JOB)
     if old and old.get("state") == "running":
         return {"job": LIBRARY_ACTIVE_JOB, "state": "running", "total": old.get("total", 0), "kind": old.get("kind", "book")}
-    root = (body.dir or _library_dir(kind)).strip()
-    if not os.path.isdir(root):
-        raise HTTPException(400, "书城目录不存在或应用没有访问权限：" + root)
+    root = _authorized_dir(body.dir or _library_dir(kind))
     with db() as c:
         c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('library_book_dir',?)", (root,))
         c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('library_dir',?)", (root,))
@@ -3601,6 +3601,112 @@ def _library_dir(kind: str = "book") -> str:
     return (d.get("library_book_dir") or d.get("library_dir") or LIBRARY_DEFAULT_DIR).strip()
 
 
+_LIBRARY_ROOTS_CACHE = {"at": 0.0, "roots": ()}
+
+
+def _allowed_library_roots(force: bool = False):
+    """书城/导入接口唯一允许访问的根目录：存储卷、应用私有数据目录和显式配置的目录。
+
+    不把 /、/tmp、/etc 之类系统目录纳入白名单；所有路径先做 realpath，
+    软链接只能指向白名单内部，否则一律拒绝。
+    """
+    now = time.time()
+    if not force and now - float(_LIBRARY_ROOTS_CACHE.get("at") or 0) < 5:
+        return list(_LIBRARY_ROOTS_CACHE.get("roots") or ())
+    roots = {str(DATA_DIR), str(LIBRARY_DEFAULT_DIR)}
+    for item in (os.environ.get("LIBRARY_ALLOWED_ROOTS") or "").split(","):
+        if item.strip():
+            roots.add(item.strip())
+    try:
+        for name in os.listdir("/"):
+            if re.fullmatch(r"vol(?:ume)?[0-9]+", name):
+                roots.add("/" + name)
+    except OSError:
+        pass
+    for i in range(1, 10):
+        roots.add("/vol%d" % i)
+        roots.add("/volume%d" % i)
+    out = []
+    deny = {"/tmp", "/etc", "/proc", "/sys", "/dev", "/root", "/run"}
+    for raw in roots:
+        try:
+            real = os.path.realpath(os.path.abspath(os.path.expanduser(str(raw).strip())))
+        except Exception:
+            continue
+        if not real or real == "/" or real in deny or not os.path.isdir(real):
+            continue
+        out.append(real)
+    result = tuple(sorted(set(out)))
+    _LIBRARY_ROOTS_CACHE["at"] = now
+    _LIBRARY_ROOTS_CACHE["roots"] = result
+    return list(result)
+
+
+def _path_within(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.realpath(path), os.path.realpath(root)]) == os.path.realpath(root)
+    except (OSError, ValueError):
+        return False
+
+
+def _authorized_dir(raw: str) -> str:
+    """校验管理员填写的导入/扫描目录：必须存在、是目录，且真实路径在白名单内。"""
+    raw = (raw or "").strip()
+    if not raw or "\x00" in raw:
+        raise HTTPException(400, "请填写有效的目录路径")
+    try:
+        real = os.path.realpath(os.path.abspath(os.path.expanduser(raw)))
+    except Exception:
+        raise HTTPException(400, "目录路径无效")
+    if not os.path.isdir(real):
+        raise HTTPException(400, "目录不存在或应用没有访问权限：" + raw)
+    roots = _allowed_library_roots()
+    if not any(_path_within(real, root) for root in roots):
+        raise HTTPException(403, "只允许扫描存储卷内的授权目录，不能访问系统目录：" + raw)
+    return real
+
+
+def _authorized_file(path: str, root: str = "") -> bool:
+    """文件真实路径必须落在授权根目录内；软链接指向外部时返回 False。"""
+    try:
+        real = os.path.realpath(os.path.abspath(str(path)))
+    except Exception:
+        return False
+    if not os.path.isfile(real):
+        return False
+    if root and not _path_within(real, root):
+        return False
+    return any(_path_within(real, item) for item in _allowed_library_roots())
+
+
+def _list_authorized_files(root: str, exts, recursive: bool, limit: int = 0):
+    """只返回真实路径在 root 内的文件；不跟随指向外部的软链接目录/文件。"""
+    root = _authorized_dir(root)
+    files = []
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = [d for d in dirnames
+                           if not d.startswith(".") and d != "@eaDir"
+                           and not os.path.islink(os.path.join(dirpath, d))]
+            for fn in sorted(filenames):
+                if Path(fn).suffix.lower() not in exts:
+                    continue
+                fp = os.path.join(dirpath, fn)
+                if _authorized_file(fp, root):
+                    files.append((fp, os.path.basename(dirpath) if os.path.abspath(dirpath) != root else ""))
+                    if limit and len(files) >= limit:
+                        return files
+    else:
+        for fn in sorted(os.listdir(root)):
+            fp = os.path.join(root, fn)
+            if Path(fn).suffix.lower() not in exts or not _authorized_file(fp, root):
+                continue
+            files.append((fp, ""))
+            if limit and len(files) >= limit:
+                break
+    return files
+
+
 def _library_config() -> dict:
     d = settings_dict()
     book = _library_dir("book")
@@ -3711,6 +3817,8 @@ def _pdf_cover(path: str) -> str:
 
 def _library_import_pdf(p: Path, rel: str, folder: str, incremental: bool, row, display_name: str = "") -> dict:
     """PDF 漫画：只登记文件、页数和封面，正文由前端逐页按需渲染。"""
+    if not _authorized_file(str(p)):
+        raise ValueError("文件路径不在授权目录内")
     title, author = _clean_book_name(display_name or p.name)
     title = (title or p.stem).strip()
     pages = _pdf_page_count(str(p))
@@ -3757,6 +3865,8 @@ def _library_import_pdf(p: Path, rel: str, folder: str, incremental: bool, row, 
 
 def _library_import_pdf_text(p: Path, rel: str, folder: str, incremental: bool, row, display_name: str = "") -> dict:
     """书城目录里的文字版 PDF：提取文字层后按 TXT 一样分章入库。"""
+    if not _authorized_file(str(p)):
+        raise ValueError("文件路径不在授权目录内")
     title, author = _clean_book_name(display_name or p.name)
     title = (title or p.stem).strip()
     text = _pdf_extract_text(str(p))
@@ -3814,6 +3924,8 @@ def _library_delete_book(c, book_id: int):
 
 def _library_import_file_impl(path: str, folder: str = "", incremental: bool = True, kind: str = "book") -> dict:
     """导入单个本地文件；同一路径文件没变时跳过，变了就替换它自己的旧书。"""
+    if not _authorized_file(path):
+        raise ValueError("文件路径不在授权目录内")
     kind = _library_kind(kind)
     p = Path(path)
     st = p.stat()
@@ -3904,17 +4016,7 @@ def _library_scan_worker(job_id: str, root: str, recursive: bool, incremental: b
     exts = COMIC_EXTS if kind == "comic" else BOOK_EXTS
     files = []
     try:
-        if recursive:
-            for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "@eaDir"]
-                for fn in sorted(filenames):
-                    if Path(fn).suffix.lower() in exts:
-                        files.append((os.path.join(dirpath, fn), os.path.basename(dirpath) if dirpath != root else ""))
-        else:
-            for fn in sorted(os.listdir(root)):
-                fp = os.path.join(root, fn)
-                if os.path.isfile(fp) and Path(fn).suffix.lower() in exts:
-                    files.append((fp, ""))
+        files = _list_authorized_files(root, exts, bool(recursive))
     except Exception as e:
         job.update({"state": "failed", "error": "扫描目录失败：" + str(e), "finished_at": now()})
         return
@@ -3962,28 +4064,12 @@ def _library_scan_signature(root: str, recursive: bool):
     """目录快照：文件名 + 修改时间 + 大小；用来判断是否有新文件/改动。"""
     sig = []
     try:
-        if recursive:
-            for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "@eaDir"]
-                for fn in filenames:
-                    if Path(fn).suffix.lower() not in BOOK_EXTS:
-                        continue
-                    fp = os.path.join(dirpath, fn)
-                    try:
-                        st = os.stat(fp)
-                        sig.append((fp, int(st.st_mtime), int(st.st_size)))
-                    except Exception:
-                        pass
-        else:
-            for fn in os.listdir(root):
-                fp = os.path.join(root, fn)
-                if not os.path.isfile(fp) or Path(fn).suffix.lower() not in BOOK_EXTS:
-                    continue
-                try:
-                    st = os.stat(fp)
-                    sig.append((fp, int(st.st_mtime), int(st.st_size)))
-                except Exception:
-                    pass
+        for fp, _folder in _list_authorized_files(root, BOOK_EXTS, bool(recursive)):
+            try:
+                st = os.stat(fp)
+                sig.append((fp, int(st.st_mtime), int(st.st_size)))
+            except Exception:
+                pass
     except Exception:
         return None
     return tuple(sorted(sig))
@@ -4011,7 +4097,11 @@ def _library_auto_loop():
     while True:
         try:
             cfg = _library_config()
-            root = cfg.get("book_dir") or ""
+            raw_root = cfg.get("book_dir") or ""
+            try:
+                root = _authorized_dir(raw_root) if raw_root else ""
+            except HTTPException:
+                root = ""
             if cfg.get("auto") and root and os.path.isdir(root):
                 sig = _library_scan_signature(root, bool(cfg.get("recursive")))
                 if sig and sig != LIBRARY_AUTO_SIG:
@@ -4124,21 +4214,9 @@ def admin_import_scan(body: ScanIn, overwrite: int = 0, x_admin_token: str = Hea
     root = (body.dir or "").strip()
     if not root:
         raise HTTPException(400, "请填写文件夹路径")
-    if not os.path.isdir(root):
-        raise HTTPException(400, "路径不存在或应用没有访问权限：" + root)
+    root = _authorized_dir(root)
     limit = max(1, min(body.limit or 300, 2000))
-    files = []
-    if body.recursive:
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "@eaDir"]
-            for fn in sorted(filenames):
-                if Path(fn).suffix.lower() in BOOK_EXTS:
-                    files.append((os.path.join(dirpath, fn), os.path.basename(dirpath) if dirpath != root else ""))
-    else:
-        for fn in sorted(os.listdir(root)):
-            p = os.path.join(root, fn)
-            if os.path.isfile(p) and Path(fn).suffix.lower() in BOOK_EXTS:
-                files.append((p, ""))
+    files = _list_authorized_files(root, BOOK_EXTS, bool(body.recursive))
     items = []
     for path, folder in files[:limit]:
         ext = Path(path).suffix.lower()
@@ -4173,18 +4251,23 @@ def admin_import_scan(body: ScanIn, overwrite: int = 0, x_admin_token: str = Hea
 
 @app.get("/api/admin/import/dirs")
 def admin_import_dirs(x_admin_token: str = Header(default="")):
-    """给后台一个可选文件夹列表（存储空间根目录 + 一级子文件夹）。"""
+    """给后台一个可选文件夹列表（仅存储卷/应用授权目录 + 一级子文件夹）。"""
     require_admin(x_admin_token, "owner")
     out = []
-    for root in ("/vol1", "/vol2", "/vol3", str(DATA_DIR)):
+    for root in _allowed_library_roots():
         if not os.path.isdir(root):
             continue
         out.append({"path": root, "name": os.path.basename(root) or root})
         try:
             for d in sorted(os.listdir(root))[:80]:
                 p = os.path.join(root, d)
-                if os.path.isdir(p) and not d.startswith(".") and not d.startswith("@") and not d.startswith("."):
-                    out.append({"path": p, "name": d})
+                if not os.path.isdir(p) or d.startswith(".") or d.startswith("@"):
+                    continue
+                try:
+                    real = _authorized_dir(p)
+                except HTTPException:
+                    continue
+                out.append({"path": real, "name": d})
         except Exception:
             pass
     return {"items": out}
