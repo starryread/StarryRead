@@ -80,6 +80,121 @@ def _is_trusted_proxy(host):
             continue
     return False
 
+# ---------------- 飞牛 fnOS 开放能力（授权目录 / 文件 ACL） ----------------
+TRIM_SOCKET = "/var/run/trim_open_gateway_apiscope.socket"
+TRIM_APP_NAME = (os.environ.get("TRIM_APPNAME") or "novelsite").strip()
+_TRIM_FOLDERS_CACHE = {"at": 0.0, "folders": ()}
+
+
+def _dechunk(body: bytes) -> bytes:
+    """解开 HTTP chunked 响应体；非 chunked 时原样返回。"""
+    out = bytearray()
+    pos = 0
+    while pos < len(body):
+        nl = body.find(b"\r\n", pos)
+        if nl < 0:
+            break
+        try:
+            size = int(body[pos:nl].split(b";")[0].strip(), 16)
+        except ValueError:
+            break
+        if size == 0:
+            break
+        out += body[nl + 2:nl + 2 + size]
+        pos = nl + 2 + size + 2
+    return bytes(out)
+
+
+def _trim_api(req: str, data: dict, timeout: float = 5.0):
+    """经 fnOS 统一网关 Unix Socket 调用开放能力。
+
+    非 NAS 环境（无 TRIM_API_TOKEN / Socket 不存在）时返回 None，调用方按兼容放行处理。
+    """
+    token = (os.environ.get("TRIM_API_TOKEN") or "").strip()
+    if not token or not os.path.exists(TRIM_SOCKET):
+        return None
+    payload = {"reqId": str(uuid.uuid4()), "req": req,
+               "appName": TRIM_APP_NAME, "data": data or {}}
+    body = json.dumps(payload).encode("utf-8")
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(TRIM_SOCKET)
+        head = (f"POST /api/v1/trimapp HTTP/1.1\r\nHost: localhost\r\n"
+                f"Content-Type: application/json\r\nAuthorization: Bearer {token}\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+        s.sendall(head + body)
+        chunks = []
+        while True:
+            buf = s.recv(65536)
+            if not buf:
+                break
+            chunks.append(buf)
+        s.close()
+        raw = b"".join(chunks)
+        head, _, payload = raw.partition(b"\r\n\r\n")
+        if b"chunked" in head.lower():
+            payload = _dechunk(payload)
+        text = payload.decode("utf-8", "ignore")
+        i, j = text.find("{"), text.rfind("}")
+        if i < 0 or j < i:
+            return None
+        return json.loads(text[i:j + 1])
+    except Exception:
+        return None
+
+
+def trim_shared_folders(force: bool = False):
+    """管理员通过系统「访问授权」授予应用的目录（getSharedAccessibleFolders），30s 缓存。"""
+    now = time.time()
+    if not force and now - float(_TRIM_FOLDERS_CACHE.get("at") or 0) < 30:
+        return list(_TRIM_FOLDERS_CACHE.get("folders") or ())
+    res = _trim_api("trim.file.getSharedAccessibleFolders", {})
+    folders = []
+    if res and res.get("code") == 0:
+        folders = [str(p).strip() for p in (res.get("data") or {}).get("paths") or [] if str(p).strip()]
+    _TRIM_FOLDERS_CACHE["at"] = now
+    _TRIM_FOLDERS_CACHE["folders"] = tuple(folders)
+    return folders
+
+
+def trim_check_user_acl(uid: str, path: str, action: str = "read"):
+    """checkUserACL 校验当前用户对路径的权限；接口不可用时返回 None（兼容放行）。"""
+    uid = (uid or "").strip()
+    if not uid or not path:
+        return None
+    try:
+        uid_n = int(uid)
+    except ValueError:
+        return None
+    res = _trim_api("trim.file.checkUserACL", {"uid": uid_n, "path": path})
+    if not res or res.get("code") != 0:
+        return None
+    arr = res.get("data") or []
+    item = arr[0] if isinstance(arr, list) and arr else (arr if isinstance(arr, dict) else {})
+    if action == "write":
+        return bool(item.get("writable"))
+    if action == "delete":
+        return bool(item.get("deletable"))
+    return bool(item.get("readable"))
+
+
+def gateway_user(request: Request) -> dict:
+    """读取统一网关转发的系统登录态 Header；直连端口时这些头为空。"""
+    return {
+        "uid": (request.headers.get("x-trim-userid") or "").strip(),
+        "is_admin": (request.headers.get("x-trim-isadmin") or "").lower() == "true",
+        "username": (request.headers.get("x-trim-username") or "").strip(),
+    }
+
+
+def _ensure_gateway_read(request: Request, path: str):
+    """按网关当前用户校验文件可读；接口不可用（直连/非 NAS）时兼容放行。"""
+    acl = trim_check_user_acl(gateway_user(request)["uid"], str(path))
+    if acl is False:
+        raise HTTPException(403, "当前用户无权访问该目录")
+
+
 def admin_password():
     """后台密码：优先 settings 表里的加密值，其次老库明文/环境变量（迁移期兼容）。"""
     try:
@@ -1363,7 +1478,7 @@ def site_info():
     return d
 
 
-APP_VERSION = "2.1.13"
+APP_VERSION = "2.1.14"
 APP_STARTED_AT = time.time()
 APK_PAGE = "https://github.com/starryread/StarryRead/releases/latest"
 APK_DIR = BASE / "apk"
@@ -1410,6 +1525,7 @@ REPO_RELEASES = REPO_URL + "/releases"
 LICENSE_NAME = "MIT License"
 # 本地兜底更新日志（GitHub 拉不到时用）
 LOCAL_CHANGELOG = [
+    ("2.1.14", "接入飞牛系统访问授权：后台可直接选择/查看已授权目录，后端经开放接口读取系统授权目录并校验文件 ACL；文件导入/扫描只在授权目录与存储卷白名单内进行。"),
     ("2.1.13", "修复安全审核：文件导入/扫描只能访问存储卷和授权目录，先 realpath 规范化并校验软链接目标，拒绝 /tmp 等系统目录；漫画读取也做同样的路径校验。"),
     ("2.1.12", "统一 GitHub 仓库关联到新账号（starryread/StarryRead）：后台关于页、更新提示、Release 查询和安卓下载兜底链接全部指向新地址。"),
     ("2.1.4", "新增邮箱找回密码：注册/账号页可绑邮箱，忘记密码发一次性重置链接；新增用户名实时查重、注册确认密码、密码显示/隐藏；作者可在「我的账号」自行开关书库公开；后台新增 SMTP 邮件配置与测试。"),
@@ -2341,8 +2457,9 @@ def _comic_source(book_id: int):
 
 
 @app.get("/api/comics/{book_id}/info")
-def comic_info(book_id: int, x_user_token: str = Header(default="")):
+def comic_info(book_id: int, request: Request, x_user_token: str = Header(default="")):
     b, path = _comic_source(book_id)
+    _ensure_gateway_read(request, str(path))
     if not book_visible(b, x_user_token):
         raise HTTPException(404, "漫画不存在")
     try:
@@ -2355,8 +2472,9 @@ def comic_info(book_id: int, x_user_token: str = Header(default="")):
 
 
 @app.get("/api/comics/{book_id}/pages/{page}.jpg")
-def comic_page(book_id: int, page: int, x_user_token: str = Header(default=""), t: str = ""):
+def comic_page(book_id: int, page: int, request: Request, x_user_token: str = Header(default=""), t: str = ""):
     b, path = _comic_source(book_id)
+    _ensure_gateway_read(request, str(path))
     if not book_visible(b, x_user_token or t):
         raise HTTPException(404, "漫画不存在")
     pages = int(b["page_count"] or 0) or _pdf_page_count(str(path))
@@ -2374,8 +2492,9 @@ def comic_page(book_id: int, page: int, x_user_token: str = Header(default=""), 
 
 
 @app.get("/api/comics/{book_id}/download")
-def comic_download(book_id: int, x_user_token: str = Header(default=""), t: str = ""):
+def comic_download(book_id: int, request: Request, x_user_token: str = Header(default=""), t: str = ""):
     b, path = _comic_source(book_id)
+    _ensure_gateway_read(request, str(path))
     if not book_visible(b, x_user_token or t):
         raise HTTPException(404, "漫画不存在")
     return FileResponse(str(path), media_type="application/pdf", filename=(b["title"] or "漫画") + ".pdf")
@@ -2789,6 +2908,36 @@ def admin_library_config(body: LibraryConfigIn, x_admin_token: str = Header(defa
         c.commit()
     return {"ok": True, "config": _library_config(),
             "book_exists": os.path.isdir(book)}
+
+
+@app.get("/api/admin/authorized/folders")
+def admin_authorized_folders(x_admin_token: str = Header(default="")):
+    require_admin(x_admin_token, "owner")
+    folders = trim_shared_folders(force=True)
+    cfg = settings_dict()
+    configured = [v for v in (cfg.get("library_book_dir"), cfg.get("library_dir"),
+                              cfg.get("library_comic_dir"), cfg.get("comic_library_dir")) if v]
+    return {"folders": folders, "configured": sorted(set(configured)),
+            "trim_ready": os.path.exists(TRIM_SOCKET) and bool((os.environ.get("TRIM_API_TOKEN") or "").strip())}
+
+
+class AuthFolderIn(BaseModel):
+    path: str
+
+
+@app.post("/api/admin/authorized/folders/delete")
+def admin_authorized_folder_delete(body: AuthFolderIn, x_admin_token: str = Header(default="")):
+    require_admin(x_admin_token, "owner")
+    path = (body.path or "").strip()
+    if not path:
+        raise HTTPException(400, "路径不能为空")
+    res = _trim_api("trim.file.delSharedAccessibleFolder", {"path": path})
+    if res is None:
+        raise HTTPException(503, "当前环境不支持系统授权接口，请在应用设置中手动移除")
+    if res.get("code") != 0:
+        raise HTTPException(400, res.get("msg") or "移除授权失败")
+    _TRIM_FOLDERS_CACHE["at"] = 0
+    return {"ok": True, "folders": trim_shared_folders(force=True)}
 
 
 @app.post("/api/admin/library/scan")
@@ -3613,10 +3762,22 @@ def _allowed_library_roots(force: bool = False):
     now = time.time()
     if not force and now - float(_LIBRARY_ROOTS_CACHE.get("at") or 0) < 5:
         return list(_LIBRARY_ROOTS_CACHE.get("roots") or ())
-    roots = {str(DATA_DIR), str(LIBRARY_DEFAULT_DIR)}
+    roots = {str(DATA_DIR), str(LIBRARY_DEFAULT_DIR), str(COMIC_LIBRARY_DEFAULT_DIR)}
     for item in (os.environ.get("LIBRARY_ALLOWED_ROOTS") or "").split(","):
         if item.strip():
             roots.add(item.strip())
+    # 系统授权给应用的目录（管理员在应用设置/授权选择器中授予）
+    for p in trim_shared_folders():
+        roots.add(p)
+    # 后台已保存的书库目录（保存时已通过白名单/授权校验）
+    try:
+        cfg = settings_dict()
+        for key in ("library_book_dir", "library_dir", "library_comic_dir", "comic_library_dir"):
+            v = (cfg.get(key) or "").strip()
+            if v:
+                roots.add(v)
+    except Exception:
+        pass
     try:
         for name in os.listdir("/"):
             if re.fullmatch(r"vol(?:ume)?[0-9]+", name):

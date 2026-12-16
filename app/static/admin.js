@@ -87,7 +87,7 @@ document.querySelectorAll('.tabs button').forEach(btn => {
     if (btn.dataset.tab === 'about') loadAbout();
     if (btn.dataset.tab === 'stats') { loadStats(); loadRetention(); fillFunBooks(); loadConversion(); loadSearchWords(); }
     if (btn.dataset.tab === 'tools') { bindTools(); loadBackups(); }
-    if (btn.dataset.tab === 'library') { bindLibrary(); loadLibrary(); }
+    if (btn.dataset.tab === 'library') { bindLibrary(); bindAuth(); loadLibrary(); loadAuthFolders(); }
     if (btn.dataset.tab === 'review') loadReviewBooks();
   };
 });
@@ -1081,6 +1081,50 @@ async function scanLibrary(kind) {
   } catch (e) { $('libMsg').textContent = '启动失败：' + e.message; }
   finally { if (btn) btn.disabled = false; }
 }
+// ---------- 访问授权目录 ----------
+async function loadAuthFolders() {
+  const box = $('authFolders');
+  if (!box) return;
+  try {
+    const d = await api('/api/admin/authorized/folders');
+    const folders = d.folders || [];
+    const configured = d.configured || [];
+    const render = (list, empty, removable) => list.length
+      ? list.map(p => `<div style="display:flex;gap:8px;align-items:center">📁 ${esc(p)}` +
+        (removable ? `<button class="mini" data-del="${esc(p)}" style="margin-left:auto">移除授权</button>` : '') + '</div>').join('')
+      : `<div class="hint">${empty}</div>`;
+    let html = '<div style="margin-bottom:6px">系统已授权目录：</div>' + render(folders, '暂无授权目录，点「选择文件夹授权」添加', true);
+    if (configured.length) html += '<div style="margin:8px 0 6px">书城当前使用目录：</div>' + render(configured, '');
+    if (!d.trim_ready) html += '<div class="hint" style="margin-top:6px">未检测到 NAS 宿主授权接口，可在应用设置 → 访问权限中手动授权。</div>';
+    box.innerHTML = html;
+    box.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
+      if (!confirm('移除该目录的应用授权？')) return;
+      try {
+        await api('/api/admin/authorized/folders/delete', json('POST', { path: btn.dataset.del }));
+        await loadAuthFolders(); await loadDirs();
+      } catch (e) { alert('移除失败：' + e.message); }
+    });
+  } catch (e) { box.innerHTML = '授权目录加载失败：' + esc(e.message); }
+}
+
+async function pickAuthFolder() {
+  if (!window.trimAuth) { alert('授权组件未加载，请在 NAS 应用设置中手动添加目录'); return; }
+  try {
+    const paths = await window.trimAuth.pickShared();
+    if (paths && paths.length) {
+      await loadAuthFolders(); await loadDirs();
+      const v = $('libBookDir'); if (v && !v.value) v.value = paths[0];
+    }
+  } catch (e) {
+    alert('无法在当前环境打开授权选择器：' + e.message + '\n请在 NAS 应用设置 → 访问权限中手动添加书籍文件夹。');
+  }
+}
+
+function bindAuth() {
+  const p = $('authPick'); if (p) p.onclick = pickAuthFolder;
+  const r = $('authRefresh'); if (r) r.onclick = () => { loadAuthFolders(); loadDirs(); };
+}
+
 function bindLibrary() {
   if (libBound) return; libBound = true;
   $('libSaveBook').onclick = saveLibraryDirs;
@@ -1114,6 +1158,7 @@ async function boot() {
     loadCoverLib();
     loadTagOps();
     await loadDirs();
+    bindAuth(); await loadAuthFolders();
     checkServerOutdated();
   } catch (e) { console.warn(e); }
 }

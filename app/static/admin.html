@@ -366,6 +366,15 @@
     </div>
 
     <div id="tab-library" class="tabpane" style="display:none">
+      <div class="panel owner-only">
+        <h3>访问授权目录</h3>
+        <div class="hint" style="margin:0 0 10px">书城只读取系统已授权给本应用的文件夹。点「选择文件夹授权」在系统选择器中勾选书籍目录；若不在 NAS 宿主环境打开，也可到 NAS「应用设置 → 访问权限」中手动添加。</div>
+        <div id="authFolders" class="hint" style="line-height:1.9">加载中…</div>
+        <div class="btnline" style="margin-top:10px">
+          <button class="btn2" id="authPick">选择文件夹授权</button>
+          <button class="btn2 gray" id="authRefresh">刷新授权</button>
+        </div>
+      </div>
       <div class="panel">
         <h3>导入书籍文件（TXT / EPUB / PDF）</h3>
         <input type="hidden" id="importKind" value="book">
@@ -488,6 +497,7 @@
 </div>
 
 <script src="/static/admin.js?v=__VER__"></script>
+<script type="module" src="/static/trim-auth.js?v=__VER__"></script>
 
 
 </body>
